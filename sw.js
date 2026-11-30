@@ -2,9 +2,9 @@
    - The page itself: network first (so a new deploy shows at once), cached copy when offline.
    - Versioned libraries (Firebase, Excel/Word readers, fonts): cached after first use.
    - Database traffic (Firestore, sign-in) is never touched here; Firestore keeps its own offline copy. */
-const VERSION="hod-v1";
+const VERSION="hod-v2";
 const SHELL=["/","/manifest.webmanifest","/icon.svg","/icon-192.png"];
-const LIB_HOSTS=["cdnjs.cloudflare.com","fonts.gstatic.com"];
+const LIB_HOSTS=["cdnjs.cloudflare.com","fonts.gstatic.com","cdn.jsdelivr.net"];
 
 self.addEventListener("install",e=>{
   e.waitUntil(caches.open(VERSION).then(c=>c.addAll(SHELL)).catch(()=>{}).then(()=>self.skipWaiting()));

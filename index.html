@@ -30,7 +30,9 @@ img{max-width:100%}
 /* Load a library only when it is first needed (Excel and Word readers are large and only admins use them). */
 window.__hodLoad=(function(){const m={};return src=>m[src]||(m[src]=new Promise((res,rej)=>{const s=document.createElement("script");s.src=src;s.async=true;
   s.onload=()=>res();s.onerror=()=>{delete m[src];s.remove();rej(new Error("Could not load "+src))};document.head.appendChild(s)}))})();
-window.__hodLibs={xlsx:"https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js",mammoth:"https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"};
+window.__hodLibs={xlsx:"https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js",mammoth:"https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js",
+  pdf:"https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js",pdfWorker:"https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js",
+  ocr:"https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"};
 /* Offline support: cache the app so it opens without a connection. */
 if("serviceWorker" in navigator&&window.isSecureContext)addEventListener("load",()=>navigator.serviceWorker.register("/sw.js").catch(e=>console.warn("[HOD] Offline cache not available",e)));
 </script>
@@ -586,15 +588,15 @@ h2.sec{font-family:var(--f-display);font-size:19px;margin:0}
   </section>
 
   <section id="view-import" role="tabpanel" aria-labelledby="tab-import" hidden>
-    <div class="bar"><div><h2 class="sec">Import actions from this week's minutes</h2><p class="ro">Upload the Word minutes (.docx) or paste the text. The app reads them department by department, picks out each instruction, and matches repeats to an existing Action ID. Nothing is saved until you check the list and press <b>Save selected</b>.</p></div></div>
+    <div class="bar"><div><h2 class="sec">Import actions from this week's minutes</h2><p class="ro">Upload the minutes (Word or PDF) or paste the text. The app reads them department by department, picks out each instruction, and matches repeats to an existing Action ID. Nothing is saved until you check the list and press <b>Save selected</b>.</p></div></div>
     <div class="imp">
       <div class="preview">
         <div class="grid2">
           <label class="field" for="impDate"><span>Meeting date</span><input type="date" id="impDate"></label>
-          <label class="field" for="impFile"><span>Minutes file (.docx or .txt)</span><input type="file" id="impFile" accept=".docx,.txt"></label>
+          <label class="field" for="impFile"><span>Minutes file (Word, PDF or text)</span><input type="file" id="impFile" accept=".docx,.pdf,.txt,application/pdf"></label>
         </div>
         <label class="field" for="impText"><span>Minutes text</span><textarea id="impText" rows="12" placeholder="Paste the minutes here, e.g.&#10;JD Health: Instructed to complete pending ANC registrations by 10.11.2026.&#10;PWD: Demolition of 15 high school buildings to be completed this week."></textarea></label>
-        <div class="opts"><button class="btn primary" id="impRun" type="button">Find action items</button><span class="ro" id="impMsg"></span></div>
+        <div class="opts"><button class="btn primary" id="impRun" type="button">Find action items</button><button class="btn" id="impOcr" type="button" hidden>Read scanned PDF (OCR)</button><span class="ro" id="impMsg" role="status"></span></div>
       </div>
       <div id="impOut"></div>
     </div>
@@ -1247,9 +1249,79 @@ function parseMinutes(text,items,md){
 
 let cands=[], sampleFn=null, candShow="";
 $("#impDate").value=state.asof;
+/* ---------- PDF minutes ---------- */
+let pdfDoc=null;
+async function pdfLib(){
+  await window.__hodLoad(window.__hodLibs.pdf);
+  if(!window.pdfjsLib)throw new Error("PDF reader not loaded");
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc=window.__hodLibs.pdfWorker;return window.pdfjsLib;
+}
+/* Rebuild lines and paragraphs from the positioned text pieces on each page, so a sentence that wraps
+   onto the next line stays one sentence and department headings stay on their own line. */
+function pdfPageText(tc){
+  const its=tc.items.filter(i=>typeof i.str==="string"&&i.str.trim()).map(i=>({x:i.transform[4],y:i.transform[5],w:i.width||0,h:Math.abs(i.height||i.transform[3])||10,s:i.str}));
+  its.sort((a,b)=>b.y-a.y||a.x-b.x);
+  const lines=[];
+  for(const it of its){const l=lines.find(l=>Math.abs(l.y-it.y)<=Math.max(2,Math.min(l.h,it.h)*0.45));if(l){l.parts.push(it);l.h=Math.max(l.h,it.h)}else lines.push({y:it.y,h:it.h,parts:[it]})}
+  lines.sort((a,b)=>b.y-a.y);
+  for(const l of lines){l.parts.sort((a,b)=>a.x-b.x);let t="",end=null;
+    for(const p of l.parts){if(end!==null&&p.x-end>l.h*0.12&&!/\s$/.test(t)&&!/^\s/.test(p.s))t+=" ";t+=p.s;end=p.x+p.w}
+    l.text=t.replace(/\s+/g," ").trim();l.left=l.parts[0].x;l.right=end}
+  const maxR=Math.max(0,...lines.map(l=>l.right));const out=[];let prev=null;
+  for(const l of lines){if(!l.text)continue;
+    const cont=prev&&!/[.:;?!]$/.test(prev.text)&&!/^(\d{1,2}[.)]|[•●▪■\-–*])\s/.test(l.text)&&(prev.y-l.y)<prev.h*2.3&&(prev.right>=maxR*0.85||/^[a-z(,]/.test(l.text));
+    if(cont)out[out.length-1]+=" "+l.text;else out.push(l.text);prev=l}
+  return out.join("\n");
+}
+async function readPdf(f,msg){
+  msg.textContent="Reading the PDF…";
+  const L=await pdfLib();pdfDoc=await L.getDocument({data:new Uint8Array(await f.arrayBuffer())}).promise;
+  const pages=[];for(let i=1;i<=pdfDoc.numPages;i++){const pg=await pdfDoc.getPage(i);pages.push(pdfPageText(await pg.getTextContent()))}
+  const text=pages.join("\n").trim();
+  return {text,scanned:text.replace(/\s/g,"").length<40*pdfDoc.numPages};
+}
+const OCR_MAX=25;
+async function ocrPdf(msg){
+  if(!pdfDoc)return "";
+  msg.textContent="Loading the OCR reader (first time takes a minute)…";
+  await window.__hodLoad(window.__hodLibs.ocr);if(!window.Tesseract)throw new Error("OCR not loaded");
+  const n=Math.min(pdfDoc.numPages,OCR_MAX);let cur=0;
+  const w=await Tesseract.createWorker(["eng","tam"],1,{logger:m=>{if(m.status==="recognizing text")msg.textContent=`Reading page ${cur} of ${n} with OCR… ${Math.round((m.progress||0)*100)}%`}});
+  const out=[];
+  try{for(let i=1;i<=n;i++){cur=i;const pg=await pdfDoc.getPage(i),vp=pg.getViewport({scale:2});
+      const c=document.createElement("canvas");c.width=vp.width;c.height=vp.height;await pg.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;
+      const {data}=await w.recognize(c);out.push(data.text);c.width=c.height=0}}
+  finally{await w.terminate()}
+  /* OCR keeps the printed line breaks; rejoin a line to the one before when that one didn't end a sentence */
+  const lines=out.join("\n\n").replace(/[ \t]+/g," ").split("\n").map(l=>l.trim());const res=[];let prevBlank=true;
+  for(const l of lines){if(!l){prevBlank=true;continue}
+    const last=res[res.length-1];
+    if(last&&!prevBlank&&!/[.:;?!]$/.test(last)&&!/^(\d{1,2}[.)]|[•●▪■\-–*])\s/.test(l))res[res.length-1]=last+" "+l;else res.push(l);prevBlank=false}
+  return res.join("\n").trim();
+}
+function afterRead(name,msg,note){
+  msg.textContent=`Read ${name}.${note?" "+note:""}`;
+  const m=$("#impText").value.match(/(\d{2})[.\/-](\d{2})[.\/-](20\d{2})/);if(m)$("#impDate").value=`${m[3]}-${m[2]}-${m[1]}`;
+}
+$("#impOcr").addEventListener("click",async()=>{
+  const msg=$("#impMsg"),b=$("#impOcr");b.disabled=true;$("#impRun").disabled=true;
+  try{const t=await ocrPdf(msg);
+    if(!t){msg.textContent="No text could be read from the scanned pages. Paste the text instead.";return}
+    $("#impText").value=t;b.hidden=true;
+    afterRead("the scanned PDF",msg,`${pdfDoc.numPages>OCR_MAX?`Only the first ${OCR_MAX} pages were read. `:""}OCR can misread words, so check the text before pressing Find action items.`)}
+  catch(err){console.error("[HOD] OCR failed",err);msg.textContent="OCR did not work here. Check your connection, or paste the text instead."}
+  finally{b.disabled=false;$("#impRun").disabled=false}
+});
 $("#impFile").addEventListener("change",async e=>{
-  const f=e.target.files[0];if(!f)return;const msg=$("#impMsg");
+  const f=e.target.files[0];if(!f)return;const msg=$("#impMsg");$("#impOcr").hidden=true;pdfDoc=null;
   try{
+    if(/\.pdf$/i.test(f.name)||f.type==="application/pdf"){
+      let r;try{r=await readPdf(f,msg)}catch(err){console.error("[HOD] PDF read failed",err);
+        msg.textContent=err&&err.name==="PasswordException"?"This PDF is password-protected. Save an unprotected copy and try again.":"The PDF reader could not open this file. Check your connection, or paste the text instead.";return}
+      if(r.scanned){$("#impText").value=r.text;$("#impOcr").hidden=false;
+        msg.textContent="This looks like a scanned PDF with no text inside. Press Read scanned PDF (OCR) to read it, or paste the text instead.";return}
+      $("#impText").value=r.text;afterRead(f.name,msg,"Check the text, then press Find action items.");return;
+    }
     if(/\.docx$/i.test(f.name)){
       msg.textContent="Reading the Word file…";
       try{await window.__hodLoad(window.__hodLibs.mammoth)}catch(e){}
