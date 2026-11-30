@@ -7,6 +7,10 @@
 <meta name="robots" content="noindex">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="HOD Tracker">
+<title>HOD Action Tracker</title>
 <style>
 :root{color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -22,11 +26,18 @@ img{max-width:100%}
   window.claude={use:name=>ready.then(api=>api?api(name):null)};
 })();
 </script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+/* Load a library only when it is first needed (Excel and Word readers are large and only admins use them). */
+window.__hodLoad=(function(){const m={};return src=>m[src]||(m[src]=new Promise((res,rej)=>{const s=document.createElement("script");s.src=src;s.async=true;
+  s.onload=()=>res();s.onerror=()=>{delete m[src];s.remove();rej(new Error("Could not load "+src))};document.head.appendChild(s)}))})();
+window.__hodLibs={xlsx:"https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js",mammoth:"https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"};
+/* Offline support: cache the app so it opens without a connection. */
+if("serviceWorker" in navigator&&window.isSecureContext)addEventListener("load",()=>navigator.serviceWorker.register("/sw.js").catch(e=>console.warn("[HOD] Offline cache not available",e)));
+</script>
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
 import {getAuth,signInAnonymously} from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
-import {initializeFirestore,persistentLocalCache,collection,doc,getDoc,setDoc,updateDoc,deleteDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+import {initializeFirestore,persistentLocalCache,persistentMultipleTabManager,collection,doc,getDoc,setDoc,updateDoc,deleteDoc,onSnapshot,arrayUnion} from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
 /* Firebase project "mydmeeting-43bc1" (tracker only). Records live in the "hodActions" collection. */
 const firebaseConfig={
@@ -48,21 +59,38 @@ const sha=async s=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new T
 let fs=null;
 try{
   const app=initializeApp(firebaseConfig);
-  try{await signInAnonymously(getAuth(app))}catch(e){console.warn("[HOD] Anonymous sign-in failed; continuing without it",e)}
-  fs=initializeFirestore(app,{localCache:persistentLocalCache()});
+  /* Don't let a slow or missing connection hold up the app: give sign-in 6 seconds, then carry on with cached data. */
+  try{await Promise.race([signInAnonymously(getAuth(app)),new Promise((_,rej)=>setTimeout(()=>rej(new Error("sign-in timed out")),6000))])}catch(e){console.warn("[HOD] Anonymous sign-in failed; continuing without it",e)}
+  /* Multi-tab cache: the tracker can be open in several tabs without losing offline support. */
+  try{fs=initializeFirestore(app,{localCache:persistentLocalCache({tabManager:persistentMultipleTabManager()})})}
+  catch(e){console.warn("[HOD] Offline cache unavailable, using memory cache",e);fs=initializeFirestore(app,{})}
 }catch(e){console.error("[HOD] Firebase start failed",e);}
 
 const idOf=p=>{const s=String(p).split("/");return s[s.length-1]};
 const wrapDoc=s=>({id:s.id,exists:s.exists(),data:()=>s.data(),metadata:s.metadata});
+/* Firestore keeps offline writes on the device and sends them later, but the promise only settles when the server answers.
+   Resolve early with {queued:true} so the screen doesn't sit on "Saving…"; report a late failure through an event. */
+const settle=p=>new Promise((res,rej)=>{let late=false;
+  const t=setTimeout(()=>{late=true;res({queued:true})},navigator.onLine?8000:800);
+  p.then(r=>{clearTimeout(t);if(!late)res(r||{})},e=>{clearTimeout(t);console.error("[HOD] write failed",e);
+    if(late)window.dispatchEvent(new CustomEvent("hod:writefail",{detail:{code:e&&e.code,message:e&&e.message}}));else rej(e)})});
+const denied=()=>Promise.reject({code:"invalid_argument"});
 const db=fs&&{
   collection:()=>({onSnapshot:(next,err)=>onSnapshot(collection(fs,COL),{includeMetadataChanges:true},
     q=>next({docs:q.docs.map(d=>({id:d.id,exists:true,data:()=>d.data()})),size:q.size,empty:q.empty,metadata:q.metadata}),
     e=>{console.error("[HOD]",e);err&&err({code:e.code==="permission-denied"?"invalid_argument":"unavailable",message:e.message})})}),
   doc:p=>{const ref=doc(fs,COL,idOf(p));return{
     get:async()=>wrapDoc(await getDoc(ref)),
-    set:d=>{if(!isEditor())return Promise.reject({code:"invalid_argument"});return setDoc(ref,d)},
-    update:d=>{if(!isEditor())return Promise.reject({code:"invalid_argument"});return updateDoc(ref,d)},
-    delete:()=>{if(!isEditor())return Promise.reject({code:"invalid_argument"});return deleteDoc(ref)}}}
+    set:d=>isEditor()?settle(setDoc(ref,d)):denied(),
+    /* create: like set, but never overwrites an item that already exists under this ID */
+    create:async d=>{if(!isEditor())return denied();
+      /* offline, Firestore can't confirm a free ID; the app already picked one that is not in the full local list */
+      try{if((await getDoc(ref)).exists())throw {code:"already_exists"}}catch(e){if(e&&e.code!=="unavailable")throw e}
+      return settle(setDoc(ref,d))},
+    update:d=>isEditor()?settle(updateDoc(ref,d)):denied(),
+    delete:()=>isEditor()?settle(deleteDoc(ref)):denied()}},
+  /* Append one history entry without rewriting the whole list, so two admins (or an offline phone) can't wipe each other's updates. */
+  push:entry=>arrayUnion(entry)
 };
 const user={
   id:async()=>isEditor()?adminName():"Viewer",
@@ -89,8 +117,21 @@ function addHeaderControls(){
     const lab=document.createElement("label");lab.className="btn";lab.textContent="Import Excel";lab.title="Load the HOD Open Action Items Tracker .xlsx";
     const inp=document.createElement("input");inp.type="file";inp.accept=".xlsx,.xls,.csv";inp.hidden=true;lab.appendChild(inp);
     inp.onchange=()=>importFile(inp);bar.insertBefore(lab,document.getElementById("newBtn"));
+    const bk=document.createElement("button");bk.type="button";bk.className="btn";bk.textContent="Backup";bk.title="Download every action item with its full history (JSON file). Keep one copy a week.";
+    bk.onclick=backup;bar.insertBefore(bk,lab);
   }
 }
+async function backup(){
+  try{
+    const {getDocs}=await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js");
+    const q=await getDocs(collection(fs,COL));
+    const rows=q.docs.map(d=>({_docId:d.id,...d.data()})).sort((a,b)=>String(a._docId).localeCompare(String(b._docId)));
+    const stamp=new Date().toISOString().slice(0,16).replace(/[:T]/g,"-");
+    await downloads.save({filename:`HOD tracker backup ${stamp}.json`,data:new Blob([JSON.stringify({app:"mydmeeting",collection:COL,exportedAt:new Date().toISOString(),fromCache:q.metadata.fromCache,count:rows.length,items:rows},null,1)],{type:"application/json"})});
+    if(q.metadata.fromCache)alert(`Backup saved with ${rows.length} items from this device's copy. You seem to be offline, so very recent changes by others may be missing.`);
+  }catch(e){alert("Backup failed: "+(e.message||e))}
+}
+let lgFails=0;
 function openLogin(){
   let dlg=document.getElementById("loginDlg");
   if(!dlg){
@@ -107,7 +148,10 @@ function openLogin(){
     const q=id=>dlg.querySelector("#"+id);
     q("lgCancel").onclick=()=>dlg.close();
     dlg.querySelector("form").addEventListener("submit",async ev=>{ev.preventDefault();
-      if(await sha(q("lgPass").value.trim())!==EDIT_HASH){q("lgMsg").textContent="Wrong password. Try again.";q("lgPass").select();return}
+      const go=q("lgGo");if(go.disabled)return;
+      if(await sha(q("lgPass").value.trim())!==EDIT_HASH){lgFails++;q("lgMsg").textContent="Wrong password. Try again.";q("lgPass").select();
+        /* slow down repeated guessing a little */
+        if(lgFails>=3){go.disabled=true;setTimeout(()=>{go.disabled=false},Math.min(30,2**(lgFails-2))*1000)}return}
       LS.set("hod_editor_ok",EDIT_HASH);LS.set("hod_editor_name",q("lgName").value.trim()||null);location.reload()});
   }
   dlg.querySelector("#lgPass").value="";dlg.querySelector("#lgName").value=LS.get("hod_editor_name")||"";dlg.querySelector("#lgMsg").textContent="";
@@ -119,8 +163,9 @@ function toISO(v){
   const s=String(v).trim(),m=s.match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4})$/);if(m)return `${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`;
   return /^\d{4}-\d{2}-\d{2}/.test(s)?s.slice(0,10):"";
 }
-function importFile(input){
+async function importFile(input){
   const f=input.files&&input.files[0];input.value="";if(!f)return;
+  try{await window.__hodLoad(window.__hodLibs.xlsx)}catch(e){}
   if(typeof XLSX==="undefined"){alert("The Excel reader did not load. Check your connection.");return}
   const rd=new FileReader();rd.onload=async ev=>{
     try{
@@ -150,8 +195,6 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
 </script>
 </head>
 <body>
-<title>HOD Action Tracker</title>
-<meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=Noto+Sans:wght@400;500;600;700&family=Noto+Sans+Tamil:wght@400;600&family=Noto+Serif:wght@600;700&display=swap">
 <style>
@@ -310,6 +353,9 @@ main{padding-block:18px 60px}
 .empty{padding:40px 20px;text-align:center;color:var(--muted)}
 .notice{background:var(--silent-soft);color:var(--ink);border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:13px}
 .notice[hidden]{display:none}
+.notice.net{background:var(--accent-soft)}
+.toast{display:flex;gap:12px;align-items:center}
+.toast button{background:none;border:0;color:inherit;font-weight:700;text-decoration:underline;cursor:pointer;padding:0}
 /* drawer */
 .scrim{position:fixed;inset:0;background:rgba(10,15,20,.38);z-index:20}
 .drawer{position:fixed;top:0;right:0;bottom:0;width:min(560px,100%);background:var(--paper);z-index:21;box-shadow:var(--shadow);display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);padding-right:env(safe-area-inset-right,0px)}
@@ -426,11 +472,11 @@ h2.sec{font-family:var(--f-display);font-size:19px;margin:0}
     <button class="side-tog" id="sideTog" type="button" aria-controls="side" aria-label="Collapse sidebar" title="Collapse sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
   </div>
   <nav class="tabs" role="tablist" aria-orientation="vertical">
-    <button role="tab" id="tab-items" aria-selected="true" type="button" title="Action items"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg><span class="lb">Action items</span></button>
-    <button role="tab" id="tab-score" aria-selected="false" type="button" title="Scorecard"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span class="lb">Scorecard</span></button>
-    <button role="tab" id="tab-agenda" aria-selected="false" type="button" title="Meeting agenda"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2.5h6V4M9 11l2 2 4-4M9 17h6"/></svg><span class="lb">Meeting agenda</span></button>
-    <button role="tab" id="tab-fu" aria-selected="false" type="button" title="Follow-up messages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg><span class="lb">Follow-up messages</span></button>
-    <button role="tab" id="tab-import" aria-selected="false" type="button" title="Import minutes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span class="lb">Import minutes</span></button>
+    <button role="tab" id="tab-items" aria-controls="view-items" aria-selected="true" type="button" title="Action items"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg><span class="lb">Action items</span></button>
+    <button role="tab" id="tab-score" aria-controls="view-score" aria-selected="false" type="button" title="Scorecard"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span class="lb">Scorecard</span></button>
+    <button role="tab" id="tab-agenda" aria-controls="view-agenda" aria-selected="false" type="button" title="Meeting agenda"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2.5h6V4M9 11l2 2 4-4M9 17h6"/></svg><span class="lb">Meeting agenda</span></button>
+    <button role="tab" id="tab-fu" aria-controls="view-fu" aria-selected="false" type="button" title="Follow-up messages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg><span class="lb">Follow-up messages</span></button>
+    <button role="tab" id="tab-import" aria-controls="view-import" aria-selected="false" type="button" title="Import minutes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span class="lb">Import minutes</span></button>
   </nav>
   <div class="side-foot lb">Mayiladuthurai Collectorate</div>
 </aside>
@@ -454,9 +500,10 @@ h2.sec{font-family:var(--f-display);font-size:19px;margin:0}
 </header>
 
 <main class="wrap">
-  <div class="notice" id="notice" hidden></div>
+  <div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
+  <div class="notice net" id="netNote" role="status" aria-live="polite" hidden></div>
 
-  <section id="view-items">
+  <section id="view-items" role="tabpanel" aria-labelledby="tab-items">
     <div class="tally" id="tally"></div>
     <div class="filters">
       <input type="search" id="q" placeholder="Search action, department, ID or latest status">
@@ -494,7 +541,7 @@ h2.sec{font-family:var(--f-display);font-size:19px;margin:0}
     <div class="pager" id="pager"></div>
   </section>
 
-  <section id="view-score" hidden>
+  <section id="view-score" role="tabpanel" aria-labelledby="tab-score" hidden>
     <div class="bar"><div><h2 class="sec">Department scorecard</h2><p class="ro">Weekly review pack. RAG: <b>Red</b> = overdue or raised in 4+ meetings. <b>Amber</b> = no target date, due within 7 days, or no update for 14 days. <b>Green</b> = has a target date and is on track.</p></div></div>
     <div class="kpis" id="kpis"></div>
     <div class="score-grid">
@@ -508,7 +555,7 @@ h2.sec{font-family:var(--f-display);font-size:19px;margin:0}
         <label class="opts" for="lgL3"><input type="checkbox" id="lgL3"> Only with items at Collector level</label></div><div class="tbl" id="league"></div><div class="pager" id="lgPager"></div></div>
   </section>
 
-  <section id="view-agenda" hidden>
+  <section id="view-agenda" role="tabpanel" aria-labelledby="tab-agenda" hidden>
     <div class="bar">
       <div><h2 class="sec">Pending from previous meetings</h2><p class="ro">Department-wise list for section A of the minutes, worst first. Use <b>Done</b> or <b>Drop</b> on a row to close it in one step, or tick several rows and close them together.</p></div>
       <div class="opts">
@@ -531,7 +578,7 @@ h2.sec{font-family:var(--f-display);font-size:19px;margin:0}
     <div id="agenda"></div>
   </section>
 
-  <section id="view-import" hidden>
+  <section id="view-import" role="tabpanel" aria-labelledby="tab-import" hidden>
     <div class="bar"><div><h2 class="sec">Import actions from this week's minutes</h2><p class="ro">Upload the Word minutes (.docx) or paste the text. The app reads them department by department, picks out each instruction, and matches repeats to an existing Action ID. Nothing is saved until you check the list and press <b>Save selected</b>.</p></div></div>
     <div class="imp">
       <div class="preview">
@@ -546,7 +593,7 @@ h2.sec{font-family:var(--f-display);font-size:19px;margin:0}
     </div>
   </section>
 
-  <section id="view-fu" hidden>
+  <section id="view-fu" role="tabpanel" aria-labelledby="tab-fu" hidden>
     <div class="fu">
       <div style="display:flex;flex-direction:column;gap:8px;min-width:0">
         <input type="search" id="fuQ" placeholder="Find a department">
@@ -582,9 +629,8 @@ h2.sec{font-family:var(--f-display);font-size:19px;margin:0}
   <div class="body" id="dBody"></div>
   <footer><span class="msg" id="dMsg"></span><button class="btn" id="dCancel" type="button">Cancel</button><button class="btn primary" id="dSave" type="button">Save</button></footer>
 </aside>
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
 <script>
 (function(){
 const $=s=>document.querySelector(s);
@@ -595,6 +641,11 @@ const dmy=iso=>iso?iso.slice(8,10)+"."+iso.slice(5,7)+"."+iso.slice(0,4):"";
 const days=(a,b)=>Math.round((Date.parse(a)-Date.parse(b))/864e5);
 const splitDeps=s=>String(s||"").split(/\s*\/\s*/).map(x=>x.trim()).filter(Boolean);
 const store=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}};
+/* Add one entry to an item's history. Uses a safe append when the database supports it, so parallel edits never drop entries. */
+const histAdd=(it,entry)=>db&&db.push?db.push(entry):[...(it.history||[]),entry];
+const LIM={action:300,dept:120,officer:160,note:1000,evidence:400,remarks:400};
+const clip=(v,n)=>String(v??"").trim().slice(0,n);
+const savedMsg=(r,t)=>r&&r.queued?`${t} on this device. It will sync when the connection is back.`:t;
 
 let items=[], db=null, user=null, canWrite=true, me=null, loaded=false;
 const state={meet:"",cstart:"",cdep:"",cact:"",tally:"",q:"",dep:"",rag:"",flag:"",esc:"",due:"",age:"",sort:"",st:"active",fuDep:"",asof:todayISO(),tab:"items"};
@@ -824,8 +875,10 @@ function buildMsg(){
 }
 
 /* ---------- drawer ---------- */
-let editing=null, saving=false;
+let editing=null, saving=false, opener=null;
+const BG=["main","header.top","#side"];
 function openDrawer(it){
+  opener=document.activeElement;
   try{if(!(history.state&&history.state.d))history.pushState({d:1},"",location.href)}catch(e){}
   editing=it?{...it}:null;
   const isNew=!it;
@@ -871,14 +924,33 @@ function openDrawer(it){
   $("#dMsg").textContent=canWrite?"":"You can view this tracker but not change it.";
   $("#dSave").textContent=isNew?"Add action":"Save";
   $("#scrim").hidden=false;$("#drawer").hidden=false;
+  BG.forEach(s=>{const el=$(s);if(el)el.inert=true});
   const dl=$("#eDelete");if(dl)dl.addEventListener("click",async()=>{
     if(!confirm(`Delete ${it.id} permanently?\n\n${it.action}`))return;
-    try{await db.doc("actions/"+it.id).delete();toast(`Deleted ${it.id}`);closeDrawer()}catch(e){$("#dMsg").textContent="Could not delete. Check your connection and try again."}});
+    const copy=JSON.parse(JSON.stringify(items.find(x=>x.id===it.id)||it));
+    try{await db.doc("actions/"+it.id).delete();closeDrawer(false,true);
+      toast(`Deleted ${it.id}`,{label:"Undo",ms:10000,fn:async()=>{try{await db.doc("actions/"+copy.id).set(copy);toast(`Restored ${copy.id}`)}catch(e){toast("Could not restore. Use the latest Backup file.")}}})}
+    catch(e){$("#dMsg").textContent="Could not delete. Check your connection and try again."}});
   const q=$("#qDone");if(q)q.addEventListener("click",()=>{$("#fStatus").value="Done";if(!$("#fEvidence").value)$("#fEvidence").value=meetText("done");if(!$("#fNote").value)$("#fNote").value="Closed in HOD meeting.";$("#dSave").focus()});
   setTimeout(()=>($("#fAction")||$("#fStatus")||$("#dClose")).focus(),30);
   resolveNames();
 }
-function closeDrawer(fromHistory){$("#scrim").hidden=true;$("#drawer").hidden=true;editing=null;if(!fromHistory){try{if(history.state&&history.state.d)history.back()}catch(e){}}}
+function dirty(){return !$("#drawer").hidden&&canWrite&&["fAction","fNote"].some(id=>{const el=document.getElementById(id);return el&&el.value.trim()})}
+function closeDrawer(fromHistory,force){
+  if(fromHistory===true&&!force&&dirty()&&!confirm("Discard the text you typed?")){try{history.pushState({d:1},"",location.href)}catch(e){}return}
+  if(fromHistory!==true&&force!==true&&dirty()&&!confirm("Discard the text you typed?"))return;
+  $("#scrim").hidden=true;$("#drawer").hidden=true;editing=null;
+  BG.forEach(s=>{const el=$(s);if(el)el.inert=false});
+  if(fromHistory!==true){try{if(history.state&&history.state.d){drawerBack=true;history.back()}}catch(e){}}
+  /* return focus to where the user was; the list may have been redrawn, so find the same row again */
+  const o=opener;opener=null;
+  setTimeout(()=>{const t=o&&o.isConnected?o:(o&&o.dataset&&o.dataset.id?document.querySelector(`.row[data-id="${CSS.escape(o.dataset.id)}"]`):null);if(t&&t.focus)t.focus({preventScroll:true})},60);
+}
+let drawerBack=false;
+/* keep keyboard focus inside the open drawer */
+document.getElementById("drawer").addEventListener("keydown",e=>{if(e.key!=="Tab")return;
+  const f=[...e.currentTarget.querySelectorAll("button,input,select,textarea,summary,a[href]")].filter(x=>!x.disabled&&!x.hidden&&x.offsetParent!==null);if(!f.length)return;
+  const a=f[0],z=f[f.length-1];if(e.shiftKey&&document.activeElement===a){e.preventDefault();z.focus()}else if(!e.shiftKey&&document.activeElement===z){e.preventDefault();a.focus()}});
 async function resolveNames(){
   if(!user||!user.profiles) return;
   const els=[...document.querySelectorAll("[data-uid]")]; if(!els.length) return;
@@ -895,29 +967,31 @@ async function save(){
   saving=true;$("#dSave").disabled=true;msg.textContent="Saving…";
   try{
     if(!editing){
-      const action=$("#fAction").value.trim(), owner=$("#fOwner").value.trim();
+      const action=clip($("#fAction").value,LIM.action), owner=clip($("#fOwner").value,LIM.dept);
       if(!action||!owner){msg.textContent="Enter the action item and the owner department.";return}
       if(!$("#fDue").value){msg.textContent="Set a target date. Every action needs one so it can be tracked.";return}
-      const first=$("#fFirst").value||state.asof, note=$("#fNote").value.trim();
-      let id=nextId();
-      for(let i=0;i<5;i++){const s=await db.doc("actions/"+id).get(); if(!s.exists) break; id="A-"+String(parseInt(id.slice(2),10)+1).padStart(3,"0")}
-      const doc={id,owner,officer:$("#fOfficer").value.trim(),support:$("#fSupport").value.trim(),action,first,last:first,times:1,due:$("#fDue").value||"",status:"Open",evidence:"",remarks:"",
+      const first=$("#fFirst").value||state.asof, note=clip($("#fNote").value,LIM.note);
+      if($("#fDue").value<first){msg.textContent="The target date cannot be before the meeting date.";return}
+      const dup=items.find(x=>active(x)&&x.action.trim().toLowerCase()===action.toLowerCase()&&leadDep(x).toLowerCase()===(splitDeps(owner)[0]||"").toLowerCase());
+      if(dup&&!confirm(`${dup.id} already has this action for ${dup.owner}. Add it again anyway?`)){msg.textContent=`Open ${dup.id} to add an update instead.`;return}
+      const doc={id:"",owner,officer:clip($("#fOfficer").value,LIM.officer),support:clip($("#fSupport").value,LIM.dept),action,first,last:first,times:1,due:$("#fDue").value||"",status:"Open",evidence:"",remarks:"",
         history:[{d:first,t:note||"Instructed in HOD meeting.",s:"Open",by:me||""}],updatedAt:new Date().toISOString(),updatedBy:me||""};
-      await db.doc("actions/"+id).set(doc);
-      toast(`Added ${id}`);closeDrawer();
+      const {id,r}=await createItem(doc);
+      toast(savedMsg(r,`Added ${id}`));closeDrawer(false,true);
     } else {
       const it=editing, status=$("#fStatus").value, due=$("#fDue").value||"", note=$("#fNote").value.trim(), nd=$("#fNoteDate").value||state.asof;
-      const evidence=$("#fEvidence").value.trim(), remarks=$("#fRemarks").value.trim(), reviewed=$("#fReviewed").checked;
+      const evidence=clip($("#fEvidence").value,LIM.evidence), remarks=clip($("#fRemarks").value,LIM.remarks), reviewed=$("#fReviewed").checked;
       const patch={};
       if(status!==it.status) patch.status=status;
       if(due!==(it.due||"")) patch.due=due;
       if(evidence!==(it.evidence||"")) patch.evidence=evidence;
       if(remarks!==(it.remarks||"")) patch.remarks=remarks;
-      const officer=$("#fOfficer").value.trim(); if(officer!==(it.officer||"")) patch.officer=officer;
+      const officer=clip($("#fOfficer").value,LIM.officer); if(officer!==(it.officer||"")) patch.officer=officer;
       const edited=[];
       if($("#eAction")){
-        const ea=$("#eAction").value.trim(),eo=$("#eOwner").value.trim(),es=$("#eSupport").value.trim(),ef=$("#eFirst").value,et=parseInt($("#eTimes").value,10);
+        const ea=clip($("#eAction").value,LIM.action),eo=clip($("#eOwner").value,LIM.dept),es=clip($("#eSupport").value,LIM.dept),ef=$("#eFirst").value,etRaw=$("#eTimes").value.trim(),et=parseInt(etRaw,10);
         if(!ea||!eo){msg.textContent="The action item and owner department cannot be empty.";return}
+        if(etRaw&&!(/^\d{1,3}$/.test(etRaw)&&et>0)){msg.textContent="Meetings raised in must be a whole number, 1 or more.";return}
         if(ea!==it.action){patch.action=ea;edited.push("action")}
         if(eo!==(it.owner||"")){patch.owner=eo;edited.push("department")}
         if(es!==(it.support||"")){patch.support=es;edited.push("supporting department")}
@@ -925,31 +999,44 @@ async function save(){
         if(et>0&&et!==(it.times||0)){patch.times=et;edited.push("meeting count")}
       }
       if(status==="Done"&&!evidence&&it.status!=="Done"){msg.textContent="Add the ATR or photo evidence before marking this Done.";return}
+      if(patch.due&&patch.due<(patch.first||it.first||"")){msg.textContent="The target date cannot be before the date it was first raised.";return}
+      if(nd>todayISO()&&(note||patch.status)&&!confirm(`The update date ${dmy(nd)} is in the future. Save anyway?`)){return}
       if(note||patch.status||edited.length){
-        const h=(it.history||[]).slice();
-        const t=[note||(patch.status?`Status changed to ${status}.`:""),edited.length?`Edited ${edited.join(", ")}.`:""].filter(Boolean).join(" ");
-        h.push({d:nd,t,s:patch.status||"",by:me||""});
-        patch.history=h;
+        const t=[note.slice(0,LIM.note)||(patch.status?`Status changed to ${status}.`:""),edited.length?`Edited ${edited.join(", ")}.`:""].filter(Boolean).join(" ");
+        patch.history=histAdd(it,{d:nd,t,s:patch.status||"",by:me||""});
       }
       if(reviewed&&(note||patch.status)&&(!it.last||nd>it.last)){patch.last=nd;if(!("times" in patch))patch.times=(it.times||0)+1}
-      if(!Object.keys(patch).length){closeDrawer();return}
+      if(!Object.keys(patch).length){closeDrawer(false,true);return}
       patch.updatedAt=new Date().toISOString();patch.updatedBy=me||"";
-      await db.doc("actions/"+it.id).update(patch);
-      toast(`Saved ${it.id}`);closeDrawer();
+      const r=await db.doc("actions/"+it.id).update(patch);
+      toast(savedMsg(r,`Saved ${it.id}`));closeDrawer(false,true);
     }
   }catch(e){
     if(e&&e.code==="invalid_argument"){canWrite=false;msg.textContent="This tracker is view-only for you. Ask the owner for Contributor access."}
     else if(e&&e.code==="quota_exceeded"){msg.textContent="The tracker is full. Delete old items before adding new ones."}
+    else if(e&&e.code==="not-found"){msg.textContent="This item was deleted by someone else. Close it and check the list."}
+    else if(e&&e.code==="permission-denied"){msg.textContent="The server refused this change. Reload and try again."}
     else msg.textContent="Could not save. Check your connection and try again.";
   }finally{saving=false;$("#dSave").disabled=false;if(msg.textContent==="Saving…")msg.textContent=""}
 }
-function toast(t){const el=$("#toast");el.textContent=t;el.hidden=false;clearTimeout(toast._t);toast._t=setTimeout(()=>el.hidden=true,2200)}
+/* Create a new item with the next free Action ID; never overwrites an existing one. */
+async function createItem(doc,startNum){
+  let n=startNum||parseInt(nextId().slice(2),10);
+  for(let i=0;i<25;i++,n++){const id="A-"+String(n).padStart(3,"0");
+    try{const r=db.doc("actions/"+id).create?await db.doc("actions/"+id).create({...doc,id}):(await db.doc("actions/"+id).get()).exists?null:await db.doc("actions/"+id).set({...doc,id});
+      if(r!==null)return {id,r,n}}catch(e){if(!e||e.code!=="already_exists")throw e}}
+  throw new Error("No free Action ID found");
+}
+function toast(t,act){const el=$("#toast");el.textContent=t;
+  if(act){const b=document.createElement("button");b.type="button";b.textContent=act.label;b.onclick=()=>{el.hidden=true;act.fn()};el.appendChild(b)}
+  el.hidden=false;clearTimeout(toast._t);toast._t=setTimeout(()=>el.hidden=true,act&&act.ms||(t.length>60?4500:2200))}
 
 /* ---------- export ---------- */
 async function exportCsv(){
   const dl=await claude.use("downloads"); if(!dl) return;
   const cols=["ID","Owner (department)","Supporting / dependent dept","Action item","First raised","Last raised","Meetings raised in","Latest status","Target date","Status","Flag","RAG","Escalation","Responsible officer","Overdue","Weeks open","Evidence / ATR link","Remarks"];
-  const q=v=>{v=String(v??"");return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
+  /* quote cells; prefix ones that Excel would run as a formula */
+  const q=v=>{v=String(v??"");if(/^[=+@\t\r]/.test(v))v="'"+v;return /[",\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
   const rows=items.slice().sort((a,b)=>a.id.localeCompare(b.id)).map(it=>{const l=latestOf(it);return [it.id,it.owner,it.support,it.action,dmy(it.first),dmy(it.last),it.times,l?`${dmy(l.d)}: ${l.t}`:"",dmy(it.due),it.status,flagOf(it),RAGNAME[ragOf(it)],(e=>e?`L${e.lvl} ${e.who}`:"")(escOf(it)),it.officer||"",overdue(it)?"Yes":"",weeks(it),it.evidence,it.remarks]});
   const csv="﻿"+[cols,...rows].map(r=>r.map(q).join(",")).join("\r\n");
   try{await dl.save({filename:`HOD Action Items ${dmy(state.asof)}.csv`,data:csv})}catch(e){}
@@ -1028,9 +1115,8 @@ function renderSelbar(){const n=[...agSel].filter(id=>items.some(x=>x.id===id&&a
 async function closeItems(ids,status,evidence){
   if(!db)return 0;let ok=0;
   for(const id of ids){const it=items.find(x=>x.id===id);if(!it||!active(it))continue;
-    try{const h=(it.history||[]).slice();h.push({d:state.asof,t:status==="Done"?`Closed. Evidence: ${evidence}`:`Dropped. ${evidence}`,s:status,by:me||""});
-      const patch={status,history:h,updatedAt:new Date().toISOString(),updatedBy:me||""};
-      if(status==="Done")patch.evidence=evidence;else patch.remarks=[it.remarks,evidence].filter(Boolean).join(" · ");
+    try{const patch={status,history:histAdd(it,{d:state.asof,t:status==="Done"?`Closed. Evidence: ${evidence}`:`Dropped. ${evidence}`,s:status,by:me||""}),updatedAt:new Date().toISOString(),updatedBy:me||""};
+      evidence=clip(evidence,LIM.evidence);if(status==="Done")patch.evidence=evidence;else patch.remarks=[it.remarks,evidence].filter(Boolean).join(" · ");
       if(!it.last||state.asof>it.last){patch.last=state.asof;patch.times=(it.times||0)+1}
       await db.doc("actions/"+id).update(patch);ok++;agSel.delete(id)}catch(e){}}
   return ok;
@@ -1049,8 +1135,7 @@ function agendaText(){
 async function markReviewed(id,box){
   const it=items.find(x=>x.id===id);if(!it||!db||it.last===state.asof)return;
   box.disabled=true;
-  try{const h=(it.history||[]).slice();h.push({d:state.asof,t:"Reviewed in HOD meeting.",s:"",by:me||""});
-    await db.doc("actions/"+id).update({last:state.asof,times:(it.times||0)+1,history:h,updatedAt:new Date().toISOString(),updatedBy:me||""});
+  try{await db.doc("actions/"+id).update({last:state.asof,times:(it.times||0)+1,history:histAdd(it,{d:state.asof,t:"Reviewed in HOD meeting.",s:"",by:me||""}),updatedAt:new Date().toISOString(),updatedBy:me||""});
     toast(`${id} marked as reviewed on ${dmy(state.asof)}`)}
   catch(e){box.checked=false;box.disabled=false;toast("Could not save. Check your connection and try again.")}
 }
@@ -1145,7 +1230,9 @@ $("#impFile").addEventListener("change",async e=>{
   const f=e.target.files[0];if(!f)return;const msg=$("#impMsg");
   try{
     if(/\.docx$/i.test(f.name)){
-      if(!window.mammoth){msg.textContent="The Word reader did not load. Paste the text instead.";return}
+      msg.textContent="Reading the Word file…";
+      try{await window.__hodLoad(window.__hodLibs.mammoth)}catch(e){}
+      if(!window.mammoth){msg.textContent="The Word reader did not load. Check your connection, or paste the text instead.";return}
       const r=await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()});$("#impText").value=r.value.trim();
     } else $("#impText").value=(await f.text()).trim();
     msg.textContent=`Read ${f.name}.`;
@@ -1217,16 +1304,14 @@ $("#impOut").addEventListener("click",async e=>{
   for(const c of sel){
     try{
       const it=c.id&&items.find(x=>x.id===c.id);
-      if(it){const h=(it.history||[]).slice();h.push({d:md,t:c.note||"Reviewed in HOD meeting.",s:c.done?"Reported done":"",by:me||"",src:"minutes"});
-        const patch={history:h,updatedAt:new Date().toISOString(),updatedBy:me||""};
+      if(it){const patch={history:histAdd(it,{d:md,t:clip(c.note,LIM.note)||"Reviewed in HOD meeting.",s:c.done?"Reported done":"",by:me||"",src:"minutes"}),updatedAt:new Date().toISOString(),updatedBy:me||""};
         if(!it.last||md>it.last){patch.last=md;patch.times=(it.times||0)+1}
         if(c.due&&c.due!==it.due)patch.due=c.due;
         if(it.status==="Open"&&!c.done)patch.status="In progress";
         await db.doc("actions/"+it.id).update(patch);
       } else {
-        let id="A-"+String(next++).padStart(3,"0");
-        await db.doc("actions/"+id).set({id,owner:c.owner||"Unassigned",support:c.support,action:c.action,first:md,last:md,times:1,due:c.due,status:"Open",evidence:"",remarks:"",
-          history:[{d:md,t:c.note||"Instructed in HOD meeting.",s:"Open",by:me||"",src:"minutes"}],updatedAt:new Date().toISOString(),updatedBy:me||""});
+        const {n}=await createItem({owner:clip(c.owner,LIM.dept)||"Unassigned",support:clip(c.support,LIM.dept),action:clip(c.action,LIM.action),first:md,last:md,times:1,due:c.due,status:"Open",evidence:"",remarks:"",
+          history:[{d:md,t:clip(c.note,LIM.note)||"Instructed in HOD meeting.",s:"Open",by:me||"",src:"minutes"}],updatedAt:new Date().toISOString(),updatedBy:me||""},next);next=n+1;
       }
       ok+=c._also.length;c._also.forEach(x=>x.on=false);
     }catch(err){fail+=c._also.length}
@@ -1258,7 +1343,7 @@ $("#cfStart").addEventListener("change",e=>{state.cstart=e.target.value;renderLi
 $("#cfDue").addEventListener("change",e=>drive("dueSel",e.target.value));
 $("#cfAge").addEventListener("change",e=>drive("ageSel",e.target.value));
 $("#exportBtn").addEventListener("click",exportCsv);
-$("#dClose").addEventListener("click",closeDrawer);$("#dCancel").addEventListener("click",closeDrawer);$("#scrim").addEventListener("click",closeDrawer);
+$("#dClose").addEventListener("click",()=>closeDrawer());$("#dCancel").addEventListener("click",()=>closeDrawer());$("#scrim").addEventListener("click",()=>closeDrawer());
 $("#dSave").addEventListener("click",save);
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("#drawer").hidden)closeDrawer()});
 const TABS=["items","score","agenda","fu","import"];
@@ -1268,6 +1353,7 @@ function setTab(t,fromHistory){state.tab=t;TABS.forEach(x=>{$("#tab-"+x).setAttr
   $("#backBtn").hidden=t==="items"}
 TABS.forEach(x=>$("#tab-"+x).addEventListener("click",()=>setTab(x)));
 window.addEventListener("popstate",()=>{
+  if(drawerBack){drawerBack=false;return}
   if(!$("#drawer").hidden){closeDrawer(true);return}
   if(document.body.classList.contains("side-open")){document.getElementById("sideScrim").click()}
   if(navDepth>0)navDepth--;
@@ -1278,7 +1364,17 @@ $("#deps").addEventListener("click",e=>{const b=e.target.closest("button[data-d]
 $("#fuQ").addEventListener("input",renderDeps);$("#fuScope").addEventListener("change",renderDeps);
 $("#sig").addEventListener("input",()=>{store("hod.sig",$("#sig").value);buildMsg()});
 $("#copyMsg").addEventListener("click",()=>{const t=$("#msg").value;navigator.clipboard.writeText(t).then(()=>toast("Message copied. Paste it in WhatsApp."),()=>{$("#msg").select();toast("Press Ctrl+C to copy the selected text.")})});
-let rt;window.addEventListener("resize",()=>{clearTimeout(rt);rt=setTimeout(renderList,150)});
+/* Phones fire resize while scrolling (address bar hides); only redraw when switching between phone and desktop layout. */
+let rt,wasMob=window.innerWidth<=860;window.addEventListener("resize",()=>{clearTimeout(rt);rt=setTimeout(()=>{const m=window.innerWidth<=860;if(m!==wasMob){wasMob=m;renderList()}},150)});
+/* Warn before leaving with an unsaved note */
+window.addEventListener("beforeunload",e=>{if(dirty()){e.preventDefault();e.returnValue=""}});
+/* Connection and sync status */
+let pendingSync=false;
+function netStatus(){const off=!navigator.onLine;
+  const t=off?(pendingSync?"You are offline. Your changes are saved on this device and will sync when the connection is back.":"You are offline. Showing the last saved copy of the tracker."):(pendingSync?"Syncing your changes…":"");
+  const n=$("#netNote");n.textContent=t;n.hidden=!t}
+addEventListener("online",netStatus);addEventListener("offline",netStatus);
+addEventListener("hod:writefail",e=>{const d=e.detail||{};notice(`A change could not be saved to the server${d.code?` (${d.code})`:""}. Reload the page and check the item.`)});
 
 /* ---------- data ---------- */
 renderTally();
@@ -1294,12 +1390,17 @@ function notice(t){const n=$("#notice");n.textContent=t||"";n.hidden=!t}
   db=await claude.use("db");
   if(!db){notice("Could not connect to the database. Check your internet connection and reload.");$("#listBody").innerHTML=`<div class="empty">The action items could not be loaded in this view.</div>`;return}
   let timer=setTimeout(()=>notice("The tracker is taking longer than usual to load. Items shown may be out of date."),10000);
-  db.collection("actions").onSnapshot(snap=>{
-    items=snap.docs.map(d=>d.data()).filter(Boolean);
-    loaded=true;
+  let retry=0;
+  const listen=()=>db.collection("actions").onSnapshot(snap=>{
+    items=snap.docs.map(d=>{const x=d.data();return x?{...x,id:String(x.id||d.id)}:null}).filter(Boolean).map(x=>({...x,action:String(x.action??""),owner:String(x.owner??""),history:Array.isArray(x.history)?x.history:[]}));
+    loaded=true;retry=0;
     if(!snap.metadata.fromCache){clearTimeout(timer);notice("")}
+    pendingSync=!!snap.metadata.hasPendingWrites;netStatus();
     renderDepSelect();render();
-  },err=>{clearTimeout(timer);loaded=true;notice("The action items could not be loaded. Reopen the tracker to try again.");render()});
+  },err=>{clearTimeout(timer);loaded=true;render();
+    /* the listener stops after an error; try again with growing gaps */
+    const wait=Math.min(60,5*2**retry++);notice(`The action items could not be loaded. Trying again in ${wait} seconds…`);setTimeout(listen,wait*1000)});
+  listen();netStatus();
 })();
 })();
 </script>
