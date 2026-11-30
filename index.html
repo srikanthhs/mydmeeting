@@ -284,6 +284,12 @@ body.side-collapsed nav.tabs button{justify-content:center;padding-inline:0}
 .login-form input{width:100%}
 .lg-msg{color:var(--chronic);font-size:13px;min-height:1em}
 .login-acts{display:flex;gap:8px;justify-content:flex-end}
+.dep-add{display:flex;gap:8px}.dep-add input{flex:1;min-width:0}
+.dep-list{list-style:none;margin:0;padding:0;max-height:min(50vh,420px);overflow:auto;border:1px solid var(--line);border-radius:8px}
+.dep-list li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-top:1px solid var(--line);font-size:13.5px}
+.dep-list li:first-child{border-top:0}
+.dep-list .ro{white-space:nowrap}
+.dep-list .btn{padding:3px 9px;font-size:12.5px}
 .back-btn:not([hidden]){display:inline-flex}
 .side-scrim{position:fixed;inset:0;background:rgba(10,15,20,.38);z-index:16}
 .title-row{display:flex;align-items:center;gap:12px}
@@ -494,6 +500,7 @@ h2.sec{font-family:var(--f-display);font-size:19px;margin:0}
   <div class="head-actions">
     <label class="asof" for="asof">As of <input type="date" id="asof"></label>
     <button class="btn" id="exportBtn" type="button" hidden>Export to Excel (CSV)</button>
+    <button class="btn" id="depBtn" type="button" hidden title="Add departments to the list used in filters and new actions">Departments</button>
     <button class="btn primary" id="newBtn" type="button">New action</button>
   </div>
 </div>
@@ -629,6 +636,16 @@ h2.sec{font-family:var(--f-display);font-size:19px;margin:0}
   <div class="body" id="dBody"></div>
   <footer><span class="msg" id="dMsg"></span><button class="btn" id="dCancel" type="button">Cancel</button><button class="btn primary" id="dSave" type="button">Save</button></footer>
 </aside>
+<dialog class="login-dlg" id="depDlg" aria-labelledby="depTitle">
+  <form class="login-form" id="depForm">
+    <h2 id="depTitle">Departments</h2>
+    <p class="ro">Add a department here so it appears in the department filters and in the list when you record a new action. Departments already used in action items are included automatically.</p>
+    <div class="dep-add"><input type="text" id="depNew" maxlength="120" placeholder="e.g. DD Horticulture" aria-label="New department name"><button class="btn primary" type="submit" id="depAdd">Add</button></div>
+    <div class="lg-msg" id="depMsg" role="status"></div>
+    <ul class="dep-list" id="depUl"></ul>
+    <div class="login-acts"><button type="button" class="btn" id="depClose">Close</button></div>
+  </form>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
 <script>
@@ -749,8 +766,12 @@ function filtered(){
 function renderTally(){
   $("#tally").innerHTML=TALLY.map(([k,l,fn,c])=>`<button type="button" class="${c}" data-t="${k}" aria-pressed="${state.tally===k&&(k!==""||state.st==="active")}"><span class="n">${loaded?items.filter(fn).length:"–"}</span><span class="l">${l}</span></button>`).join("");
 }
+/* Departments added by an admin (kept in a settings record in the same collection, id "_departments") */
+const CFG_ID="_departments";
+let extraDeps=[], cfgExists=false;
 function allDeps(){
   const m=new Map();
+  for(const d of extraDeps){const k=String(d||"").trim();if(k&&!m.has(k))m.set(k,{own:0,sup:0,chronic:0,added:true})}
   for(const it of items){
     for(const d of splitDeps(it.owner)){const e=m.get(d)||{own:0,sup:0,chronic:0};if(active(it)){e.own++;if(flagOf(it)==="Chronic")e.chronic++}m.set(d,e)}
     for(const d of splitDeps(it.support)){const e=m.get(d)||{own:0,sup:0,chronic:0};if(active(it))e.sup++;m.set(d,e)}
@@ -1376,6 +1397,38 @@ function netStatus(){const off=!navigator.onLine;
 addEventListener("online",netStatus);addEventListener("offline",netStatus);
 addEventListener("hod:writefail",e=>{const d=e.detail||{};notice(`A change could not be saved to the server${d.code?` (${d.code})`:""}. Reload the page and check the item.`)});
 
+/* ---------- departments ---------- */
+const depKey=d=>String(d||"").toLowerCase().replace(/[^a-z0-9\u0B80-\u0BFF]+/g,"");
+function renderDepDlg(){
+  const used=new Map();for(const it of items)for(const d of [...splitDeps(it.owner),...splitDeps(it.support)])used.set(d,(used.get(d)||0)+1);
+  $("#depUl").innerHTML=allDeps().map(([d])=>{const n=used.get(d)||0;
+    return `<li><span>${esc(d)}</span>${n?`<span class="ro">${n} item${n===1?"":"s"}</span>`:`<span class="ro">Added, no items yet <button type="button" class="btn" data-rmdep="${esc(d)}">Remove</button></span>`}</li>`}).join("")||'<li class="ro">No departments yet.</li>';
+}
+function cfgDoc(list){return {id:CFG_ID,list,owner:"",support:"",action:"(Department list used by the app. Do not delete.)",status:"Dropped",first:"",last:"",times:0,due:"",history:[],updatedAt:new Date().toISOString(),updatedBy:me||""}}
+async function addDep(){
+  const msg=$("#depMsg"),inp=$("#depNew"),name=clip(inp.value.replace(/\s*\/\s*/g," ").replace(/\s+/g," "),LIM.dept);
+  if(!name){msg.textContent="Type a department name.";inp.focus();return}
+  const same=allDeps().find(([d])=>depKey(d)===depKey(name));
+  if(same){msg.textContent=`${same[0]} is already in the list.`;inp.select();return}
+  $("#depAdd").disabled=true;msg.textContent="Saving…";
+  try{
+    const r=cfgExists&&db.push?await db.doc("actions/"+CFG_ID).update({list:db.push(name),updatedAt:new Date().toISOString(),updatedBy:me||""})
+      :await db.doc("actions/"+CFG_ID).set(cfgDoc([...extraDeps,name]));
+    if(!cfgExists){extraDeps=[...extraDeps,name];cfgExists=true}
+    msg.textContent="";inp.value="";toast(savedMsg(r,`Added ${name}`));renderDepSelect();renderDepDlg();inp.focus();
+  }catch(e){msg.textContent=e&&e.code==="invalid_argument"?"Log in as admin to add departments.":"Could not save. Check your connection and try again."}
+  finally{$("#depAdd").disabled=false;if(msg.textContent==="Saving…")msg.textContent=""}
+}
+$("#depBtn").addEventListener("click",()=>{$("#depMsg").textContent="";$("#depNew").value="";renderDepDlg();$("#depDlg").showModal();setTimeout(()=>$("#depNew").focus(),50)});
+$("#depClose").addEventListener("click",()=>$("#depDlg").close());
+$("#depForm").addEventListener("submit",e=>{e.preventDefault();addDep()});
+$("#depUl").addEventListener("click",async e=>{const b=e.target.closest("[data-rmdep]");if(!b)return;const d=b.dataset.rmdep;
+  if(items.some(it=>splitDeps(it.owner).includes(d)||splitDeps(it.support).includes(d))){$("#depMsg").textContent=`${d} is used by action items, so it stays.`;return}
+  b.disabled=true;
+  try{await db.doc("actions/"+CFG_ID).update({list:extraDeps.filter(x=>x!==d),updatedAt:new Date().toISOString(),updatedBy:me||""});
+    extraDeps=extraDeps.filter(x=>x!==d);if(state.dep===d)state.dep="";renderDepSelect();renderDepDlg();toast(`Removed ${d}`)}
+  catch(e){b.disabled=false;$("#depMsg").textContent="Could not remove. Check your connection and try again."}});
+
 /* ---------- data ---------- */
 renderTally();
 function notice(t){const n=$("#notice");n.textContent=t||"";n.hidden=!t}
@@ -1386,17 +1439,19 @@ function notice(t){const n=$("#notice");n.textContent=t||"";n.hidden=!t}
   {const t=location.hash.slice(1);if(TABS.includes(t)&&t!=="items")setTab(t,true)}
   user=await claude.use("user");
   if(user){try{me=await user.id()}catch(e){} try{const c=await user.can("data.write");if(c===false)canWrite=false}catch(e){}}
-  if(!canWrite){$("#newBtn").hidden=true}
+  if(!canWrite){$("#newBtn").hidden=true}else $("#depBtn").hidden=false;
   db=await claude.use("db");
   if(!db){notice("Could not connect to the database. Check your internet connection and reload.");$("#listBody").innerHTML=`<div class="empty">The action items could not be loaded in this view.</div>`;return}
   let timer=setTimeout(()=>notice("The tracker is taking longer than usual to load. Items shown may be out of date."),10000);
   let retry=0;
   const listen=()=>db.collection("actions").onSnapshot(snap=>{
-    items=snap.docs.map(d=>{const x=d.data();return x?{...x,id:String(x.id||d.id)}:null}).filter(Boolean).map(x=>({...x,action:String(x.action??""),owner:String(x.owner??""),history:Array.isArray(x.history)?x.history:[]}));
+    const cfg=snap.docs.find(d=>d.id===CFG_ID);cfgExists=!!cfg;
+    extraDeps=cfg&&Array.isArray((cfg.data()||{}).list)?cfg.data().list.map(String):[];
+    items=snap.docs.filter(d=>!String(d.id).startsWith("_")).map(d=>{const x=d.data();return x?{...x,id:String(x.id||d.id)}:null}).filter(Boolean).map(x=>({...x,action:String(x.action??""),owner:String(x.owner??""),history:Array.isArray(x.history)?x.history:[]}));
     loaded=true;retry=0;
     if(!snap.metadata.fromCache){clearTimeout(timer);notice("")}
     pendingSync=!!snap.metadata.hasPendingWrites;netStatus();
-    renderDepSelect();render();
+    renderDepSelect();render();if($("#depDlg").open)renderDepDlg();
   },err=>{clearTimeout(timer);loaded=true;render();
     /* the listener stops after an error; try again with growing gaps */
     const wait=Math.min(60,5*2**retry++);notice(`The action items could not be loaded. Trying again in ${wait} seconds…`);setTimeout(listen,wait*1000)});
