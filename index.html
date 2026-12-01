@@ -472,6 +472,28 @@ h2.sec{font-family:var(--f-display);font-size:19px;margin:0}
 @media (min-width:861px){.row .c-meta{display:contents}}
 @media (max-width:480px){.grid2,.facts{grid-template-columns:1fr 1fr}.tally .n{font-size:20px}}
 @media (prefers-reduced-motion:no-preference){.drawer{animation:slide .18s ease-out}@keyframes slide{from{transform:translateX(24px);opacity:.6}}}
+/* Field inspections */
+.fi-row{display:grid;grid-template-columns:40px 92px minmax(150px,18%) minmax(130px,15%) minmax(0,1fr) 120px;gap:12px;align-items:start;padding:10px 14px;border-top:1px solid var(--line)}
+.fi-row:first-child{border-top:0}
+.fi-row.hdr{background:var(--soft);font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600;padding-block:8px}
+.fi-row.need{box-shadow:inset 4px 0 0 var(--silent)}
+.fi-row .sn{color:var(--muted);font-size:12.5px}
+.fi-row .sub{display:block;font-size:11.5px;color:var(--muted);margin-top:2px}
+.fi-rm{white-space:pre-line;overflow-wrap:anywhere}
+.fi-acts{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
+.fi-acts .btn{padding:4px 9px;font-size:12.5px}
+.tag{display:inline-block;font-size:11.5px;font-weight:600;border-radius:4px;padding:1px 6px;margin:5px 4px 0 0;background:var(--soft);color:var(--muted)}
+.tag.warn{background:var(--silent-soft);color:var(--silent)} .tag.hot{background:var(--chronic-soft);color:var(--chronic)} .tag.co{background:var(--prog-soft);color:var(--prog)}
+#fiSum table{min-width:0}
+#fiSum td:first-child{overflow-wrap:anywhere}
+@media (max-width:860px){
+  .fi-row{grid-template-columns:26px minmax(0,1fr);gap:3px 8px}
+  .fi-row.hdr{display:none}
+  .fi-row>*:not(.sn){grid-column:2}
+  .fi-row .sn{grid-row:1 / span 5}
+  .fi-acts{flex-direction:row;flex-wrap:wrap;margin-top:4px}
+}
+.btn.busy{opacity:.6;pointer-events:none}
 </style>
 
 <aside class="appside" id="side" aria-label="Sections">
@@ -485,6 +507,7 @@ h2.sec{font-family:var(--f-display);font-size:19px;margin:0}
     <button role="tab" id="tab-agenda" aria-controls="view-agenda" aria-selected="false" type="button" title="Meeting agenda"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2.5h6V4M9 11l2 2 4-4M9 17h6"/></svg><span class="lb">Meeting agenda</span></button>
     <button role="tab" id="tab-fu" aria-controls="view-fu" aria-selected="false" type="button" title="Follow-up messages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg><span class="lb">Follow-up messages</span></button>
     <button role="tab" id="tab-import" aria-controls="view-import" aria-selected="false" type="button" title="Import minutes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span class="lb">Import minutes</span></button>
+    <button role="tab" id="tab-insp" aria-controls="view-insp" aria-selected="false" type="button" title="Field inspections"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg><span class="lb">Field inspections</span></button>
   </nav>
   <div class="side-foot lb">Mayiladuthurai Collectorate</div>
 </aside>
@@ -624,6 +647,41 @@ h2.sec{font-family:var(--f-display);font-size:19px;margin:0}
       </div>
     </div>
   </section>
+  <section id="view-insp" role="tabpanel" aria-labelledby="tab-insp" hidden>
+    <div class="bar">
+      <div><h2 class="sec">Field inspections</h2><p class="ro" id="fiInfo">Inspections recorded by officers in the Field Visits app. Admins load the CSV export here; everyone can view it.</p></div>
+      <div class="opts">
+        <button class="btn" id="fiCopy" type="button" title="Copy the inspections shown, grouped by department, for the meeting">Copy list for meeting</button>
+        <button class="btn" id="fiExport" type="button" hidden>Export shown (CSV)</button>
+        <label class="btn primary" id="fiImpLab" hidden title="Load the Field Inspections CSV export. New inspections are added; ones already here are skipped.">Import inspections (CSV)<input type="file" id="fiFile" accept=".csv,text/csv" hidden></label>
+      </div>
+    </div>
+    <div class="filters">
+      <select id="fiPer" aria-label="Period"><option value="all">All dates</option><option value="7">Last 7 days</option><option value="14">Last 14 days</option><option value="30">Last 30 days</option><option value="month">This month</option><option value="prev">Last month</option><option value="custom">Choose dates…</option></select>
+      <input type="date" id="fiFrom" aria-label="From date" hidden><input type="date" id="fiTo" aria-label="To date" hidden>
+      <select id="fiDep" aria-label="Department"><option value="">All departments</option></select>
+      <select id="fiBlk" aria-label="Block or taluk"><option value="">All blocks</option></select>
+      <select id="fiPri" aria-label="Priority"><option value="">Any priority</option><option value="urgent">Urgent</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
+      <input type="search" id="fiQ" placeholder="Search remarks, place or officer">
+      <label class="opts" for="fiNeed"><input type="checkbox" id="fiNeed"> Needs follow-up only</label>
+      <button class="btn ghost" id="fiClear" type="button">Clear filters</button>
+    </div>
+    <div class="kpis" id="fiKpis"></div>
+    <div class="score-grid">
+      <div class="panel"><div class="bar" style="margin-bottom:8px"><h3 style="margin:0">Summary</h3>
+        <select id="fiGrp" aria-label="Group by"><option value="d">By department</option><option value="o">By officer</option><option value="b">By block / taluk</option><option value="g">By designation</option></select></div>
+        <p class="ro" style="margin:0 0 8px">Click a row to see only those inspections.</p>
+        <div class="tbl" id="fiSum"></div><div class="pager" id="fiSumPager"></div></div>
+      <div class="panel"><h3>Inspections by week</h3><div id="fiWeeks"></div>
+        <p class="ro" style="margin:10px 0 0">Needs follow-up means the officer marked coordination with another department, a scheduled or urgent follow-up, or high or urgent priority.</p></div>
+    </div>
+    <div class="list" style="margin-top:14px">
+      <div class="fi-row hdr"><span>#</span><span>Date</span><span>Department · officer</span><span>Place</span><span>Remarks</span><span></span></div>
+      <div id="fiList"><div class="empty">Loading field inspections…</div></div>
+    </div>
+    <div class="pager" id="fiPager"></div>
+  </section>
+
 </main>
 
 <div class="scrim" id="scrim" hidden></div>
@@ -804,7 +862,7 @@ function pagerHtml(pg){
   const g=PG[pg.key];if(!pg.total)return "";
   const nums=[];const add=n=>nums.push(n);
   for(let n=1;n<=pg.pages;n++){if(n===1||n===pg.pages||Math.abs(n-g.page)<=1)add(n);else if(nums[nums.length-1]!=="…")add("…")}
-  const sizes=pg.key==="items"?[10,25,50,100,0]:[10,15,25,0];
+  const sizes=pg.key==="items"||pg.key==="insp"?[10,25,50,100,0]:[10,15,25,0];
   return `<span class="pg-info">Showing <b>${pg.start+1}–${pg.end}</b> of <b>${pg.total}</b></span>
    <span class="pg-nav">${pg.pages>1?`<button type="button" class="btn" data-pg="${pg.key}:${g.page-1}" ${g.page===1?"disabled":""} aria-label="Previous page">‹ Prev</button>`+
      nums.map(n=>n==="…"?`<span class="ro">…</span>`:`<button type="button" class="btn pg-num" data-pg="${pg.key}:${n}" ${n===g.page?'aria-current="page"':""}>${n}</button>`).join("")+
@@ -812,7 +870,7 @@ function pagerHtml(pg){
    <label class="pg-size">Rows per page <select data-pgsize="${pg.key}">${sizes.map(n=>`<option value="${n}" ${n===g.size?"selected":""}>${n||"All"}</option>`).join("")}</select></label>`;
 }
 document.addEventListener("click",e=>{const b=e.target.closest("[data-pg]");if(!b||b.disabled)return;const [k,n]=b.dataset.pg.split(":");PG[k].page=+n;PG[k].render();
-  const top=k==="items"?$("#list"):$("#league");if(top&&top.getBoundingClientRect().top<0)top.scrollIntoView({block:"start",behavior:"smooth"})});
+  const top={items:$("#list"),league:$("#league"),insp:$("#fiList"),fisum:$("#fiSum")}[k];if(top&&top.getBoundingClientRect().top<0)top.scrollIntoView({block:"start",behavior:"smooth"})});
 document.addEventListener("change",e=>{const el=e.target.closest("[data-pgsize]");if(!el)return;const k=el.dataset.pgsize;PG[k].size=+el.value;PG[k].page=1;store("hod.pg."+k,String(el.value));PG[k].render()});
 function elapsed(it){
   if(!it.first)return '<span class="ro">–</span>';
@@ -901,7 +959,7 @@ function buildMsg(){
 let editing=null, saving=false, opener=null;
 const BG=["main","header.top","#side"];
 function openDrawer(it){
-  opener=document.activeElement;
+  opener=document.activeElement;fiDraft=null;
   try{if(!(history.state&&history.state.d))history.pushState({d:1},"",location.href)}catch(e){}
   editing=it?{...it}:null;
   const isNew=!it;
@@ -999,6 +1057,7 @@ async function save(){
       if(dup&&!confirm(`${dup.id} already has this action for ${dup.owner}. Add it again anyway?`)){msg.textContent=`Open ${dup.id} to add an update instead.`;return}
       const doc={id:"",owner,officer:clip($("#fOfficer").value,LIM.officer),support:clip($("#fSupport").value,LIM.dept),action,first,last:first,times:1,due:$("#fDue").value||"",status:"Open",evidence:"",remarks:"",
         history:[{d:first,t:note||"Instructed in HOD meeting.",s:"Open",by:me||""}],updatedAt:new Date().toISOString(),updatedBy:me||""};
+      if(fiDraft)doc.fromInsp=fiDraft;
       const {id,r}=await createItem(doc);
       toast(savedMsg(r,`Added ${id}`));closeDrawer(false,true);
     } else {
@@ -1066,7 +1125,7 @@ async function exportCsv(){
 }
 
 /* ---------- render all ---------- */
-function render(){renderTally();renderList();if(state.tab==="fu")renderDeps();if(state.tab==="agenda")renderAgenda();if(state.tab==="score")renderScore()}
+function render(){renderTally();renderList();if(state.tab==="fu")renderDeps();if(state.tab==="agenda")renderAgenda();if(state.tab==="score")renderScore();if(state.tab==="insp")renderInsp()}
 
 /* ---------- scorecard ---------- */
 const pct=(a,b)=>b?Math.round(100*a/b)+"%":"–";
@@ -1439,10 +1498,10 @@ $("#exportBtn").addEventListener("click",exportCsv);
 $("#dClose").addEventListener("click",()=>closeDrawer());$("#dCancel").addEventListener("click",()=>closeDrawer());$("#scrim").addEventListener("click",()=>closeDrawer());
 $("#dSave").addEventListener("click",save);
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("#drawer").hidden)closeDrawer()});
-const TABS=["items","score","agenda","fu","import"];
+const TABS=["items","score","agenda","fu","import","insp"];
 let navDepth=0;
 try{if(!location.hash)history.replaceState(null,"","#items")}catch(e){}
-function setTab(t,fromHistory){state.tab=t;TABS.forEach(x=>{$("#tab-"+x).setAttribute("aria-selected",x===t);$("#view-"+x).hidden=x!==t});if(t==="fu")renderDeps();if(t==="agenda")renderAgenda();if(t==="score")renderScore();try{if(location.hash!=="#"+t){if(fromHistory===true)history.replaceState(null,"","#"+t);else{history.pushState(null,"","#"+t);navDepth++}}}catch(e){}
+function setTab(t,fromHistory){state.tab=t;TABS.forEach(x=>{$("#tab-"+x).setAttribute("aria-selected",x===t);$("#view-"+x).hidden=x!==t});if(t==="fu")renderDeps();if(t==="agenda")renderAgenda();if(t==="score")renderScore();if(t==="insp")renderInsp();try{if(location.hash!=="#"+t){if(fromHistory===true)history.replaceState(null,"","#"+t);else{history.pushState(null,"","#"+t);navDepth++}}}catch(e){}
   $("#backBtn").hidden=t==="items"}
 TABS.forEach(x=>$("#tab-"+x).addEventListener("click",()=>setTab(x)));
 window.addEventListener("popstate",()=>{
@@ -1501,6 +1560,223 @@ $("#depUl").addEventListener("click",async e=>{const b=e.target.closest("[data-r
     extraDeps=extraDeps.filter(x=>x!==d);if(state.dep===d)state.dep="";renderDepSelect();renderDepDlg();toast(`Removed ${d}`)}
   catch(e){b.disabled=false;$("#depMsg").textContent="Could not remove. Check your connection and try again."}});
 
+/* ---------- field inspections ----------
+   Loaded from the Field Visits app's CSV export by an admin. Stored in the same collection as the action items,
+   in a few records whose IDs start with "_fi_" (hidden from the action list): "_fi_meta" points to the current set,
+   "_fi_<set>_<n>" each hold up to 300 inspections. A new import writes a new set, then removes the old one,
+   so a half-finished import never mixes two sets. */
+const FI_META="_fi_meta", FI_CHUNK=300;
+let fiDocs={meta:null,chunks:[]}, fiCache={sig:"",rows:[]}, fiDraft=null;
+const fiState={per:"all",from:"",to:"",dep:"",blk:"",pri:"",q:"",need:false,grp:"d"};
+PG.insp={page:1,size:+(store("hod.pg.insp")||25),sig:"",render:()=>renderInsp()};
+PG.fisum={page:1,size:+(store("hod.pg.fisum")||10),sig:"",render:()=>renderInsp()};
+const fiKey=r=>[r.t,r.d,r.o,r.l,r.r].join("|").toLowerCase().replace(/\s+/g," ");
+const fiNeed=r=>!!r.c||r.f==="scheduled"||r.f==="urgent"||r.p==="high"||r.p==="urgent";
+const fiDay=r=>String(r.t||"").slice(0,10);
+function fiRows(){
+  const m=fiDocs.meta;if(!m||!m.gen)return [];
+  const pre=`_fi_${m.gen}_`,parts=fiDocs.chunks.filter(d=>d.id.startsWith(pre));
+  const sig=m.gen+"|"+parts.map(d=>d.id+":"+((d.data()||{}).updatedAt||"")).join(",");
+  if(sig===fiCache.sig)return fiCache.rows;
+  const seen=new Set(),rows=[];
+  for(const d of parts)for(const r of ((d.data()||{}).rows||[])){if(!r||!r.t)continue;const k=fiKey(r);if(seen.has(k))continue;seen.add(k);rows.push({...r,k})}
+  rows.sort((a,b)=>a.t<b.t?1:a.t>b.t?-1:0);
+  fiCache={sig,rows};return rows;
+}
+/* CSV with quoted fields that may hold commas and line breaks */
+function parseCsv(s){
+  s=String(s).replace(/^\uFEFF/,"");const out=[];let row=[],f="",q=false;
+  for(let i=0;i<s.length;i++){const c=s[i];
+    if(q){if(c==='"'){if(s[i+1]==='"'){f+='"';i++}else q=false}else f+=c}
+    else if(c==='"')q=true;
+    else if(c===","){row.push(f);f=""}
+    else if(c==="\n"||c==="\r"){if(c==="\r"&&s[i+1]==="\n")i++;row.push(f);out.push(row);row=[];f=""}
+    else f+=c}
+  if(f||row.length){row.push(f);out.push(row)}
+  return out.filter(r=>r.some(x=>String(x).trim()));
+}
+/* "1/11/2026, 11:28:00 am" (day first) or ISO → "2026-11-01T11:28" */
+function fiTime(v){
+  const s=String(v||"").trim();
+  let m=s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap])?\.?m?\.?)?/i);
+  if(m){let h=+(m[4]||0);const ap=(m[6]||"").toLowerCase();if(ap==="p"&&h<12)h+=12;if(ap==="a"&&h===12)h=0;
+    const mo=+m[2],d=+m[1];if(mo<1||mo>12||d<1||d>31)return "";
+    return `${m[3]}-${String(mo).padStart(2,"0")}-${String(d).padStart(2,"0")}T${String(h).padStart(2,"0")}:${m[5]||"00"}`}
+  m=s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+  return m?`${m[1]}-${m[2]}-${m[3]}T${m[4]||"00"}:${m[5]||"00"}`:"";
+}
+function fiFromCsv(text){
+  const rows=parseCsv(text);if(!rows.length)throw new Error("The file is empty.");
+  const hd=rows[0].map(h=>String(h).trim().toLowerCase()),col=re=>hd.findIndex(h=>re.test(h));
+  const C={d:col(/^department/),o:col(/officer/),g:col(/designation/),t:col(/date/),l:col(/^location|^place/),b:col(/block|taluk/),p:col(/priority/),r:col(/remark/),
+    la:col(/lat/),lo:col(/lon|lng/),c:col(/coordination/),cd:col(/concerned/),f:col(/follow/)};
+  if(C.t<0||C.o<0||(C.r<0&&C.l<0))throw new Error("This does not look like the Field Inspections export. It needs Date & Time, Officer Name, Location and Remarks columns.");
+  const out=[];let bad=0;
+  for(const r of rows.slice(1)){
+    const g=k=>C[k]>=0?String(r[C[k]]??"").trim():"";const t=fiTime(g("t"));if(!t){bad++;continue}
+    const num=k=>{const n=parseFloat(g(k));return isFinite(n)&&n!==0?n:null};
+    const pr=g("p").toLowerCase(),fu=g("f").toLowerCase();
+    out.push({t,d:clip(g("d"),120)||"Other",o:clip(g("o"),120),g:clip(g("g"),80),l:clip(g("l"),200),b:clip(g("b"),80),p:["urgent","high","medium","low"].includes(pr)?pr:"",
+      r:clip(g("r"),1000),la:num("la"),lo:num("lo"),c:/^y/i.test(g("c")),cd:clip(g("cd"),200),f:["none","scheduled","urgent","done","completed"].includes(fu)?fu:(fu?clip(fu,30):"")});
+  }
+  return {rows:out,bad};
+}
+async function fiImport(file){
+  if(!file)return;
+  if(!canWrite||!db){alert("Log in as admin to import inspections.");return}
+  let parsed;try{parsed=fiFromCsv(await file.text())}catch(e){alert("Could not read the file. "+(e.message||e));return}
+  {const u=new Set();parsed.dup=0;parsed.rows=parsed.rows.filter(r=>{const k=fiKey(r);if(u.has(k)){parsed.dup++;return false}u.add(k);return true})}
+  const cur=fiRows(),have=new Set(cur.map(r=>r.k));
+  const fresh=parsed.rows.filter(r=>!have.has(fiKey(r)));
+  const span=parsed.rows.map(fiDay).sort();
+  if(!parsed.rows.length){alert(`No inspections found in ${file.name}.${parsed.bad?` ${parsed.bad} rows had no readable date.`:""}`);return}
+  if(!fresh.length){alert(`All ${parsed.rows.length} inspections in this file are already in the portal. Nothing to add.`);return}
+  if(!confirm(`${file.name}\n\n${parsed.rows.length} inspections, ${dmy(span[0])} to ${dmy(span[span.length-1])}.\n${fresh.length} are new and will be added${parsed.rows.length-fresh.length?`; ${parsed.rows.length-fresh.length} are already here`:""}.${parsed.bad?`\n${parsed.bad} rows were skipped because the date could not be read.`:""}${parsed.dup?`\n${parsed.dup} exact repeats inside the file were counted once.`:""}\n\nSave them?`))return;
+  const seen=new Set(),all=[];
+  for(const r of [...cur.map(({k,...x})=>x),...fresh]){const k=fiKey(r);if(seen.has(k))continue;seen.add(k);all.push(r)}
+  all.sort((a,b)=>a.t<b.t?1:a.t>b.t?-1:0);
+  const gen=Date.now().toString(36),n=Math.ceil(all.length/FI_CHUNK),now=new Date().toISOString(),old=fiDocs.chunks.map(d=>d.id);
+  const base={owner:"",support:"",status:"Dropped",first:"",last:"",times:0,due:"",history:[],updatedAt:now,updatedBy:me||""};
+  const lab=$("#fiImpLab");lab.classList.add("busy");
+  try{
+    let queued=false;
+    for(let i=0;i<n;i++){
+      $("#fiInfo").textContent=`Saving inspections… part ${i+1} of ${n}`;
+      const id=`_fi_${gen}_${String(i+1).padStart(3,"0")}`;
+      const r=await db.doc("actions/"+id).set({...base,id,action:"(Field inspections data. Do not delete.)",rows:all.slice(i*FI_CHUNK,(i+1)*FI_CHUNK)});
+      if(r&&r.queued)queued=true;
+    }
+    const d=all.map(fiDay);
+    const r=await db.doc("actions/"+FI_META).set({...base,id:FI_META,action:"(Field inspections index. Do not delete.)",gen,parts:n,total:all.length,from:d[d.length-1],to:d[0],file:clip(file.name,120),added:fresh.length,importedAt:now});
+    for(const id of old)if(!id.startsWith(`_fi_${gen}_`))try{await db.doc("actions/"+id).delete()}catch(e){}
+    toast(savedMsg(r&&r.queued||queued?{queued:true}:r,`Added ${fresh.length} inspection${fresh.length===1?"":"s"}`));
+  }catch(e){alert(e&&e.code==="invalid_argument"?"Log in as admin to import inspections.":"Could not save the inspections. Check your connection and import the file again. Nothing already saved is lost.")}
+  finally{lab.classList.remove("busy");renderInsp()}
+}
+function fiRange(){
+  const a=state.asof,p=fiState.per;
+  const back=n=>{const d=new Date(a+"T00:00:00Z");d.setUTCDate(d.getUTCDate()-n+1);return d.toISOString().slice(0,10)};
+  if(p==="all")return ["",""];
+  if(/^\d+$/.test(p))return [back(+p),a];
+  if(p==="month")return [a.slice(0,8)+"01",a];
+  if(p==="prev"){const d=new Date(a.slice(0,8)+"01T00:00:00Z");d.setUTCDate(0);const e=d.toISOString().slice(0,10);return [e.slice(0,8)+"01",e]}
+  return [fiState.from,fiState.to];
+}
+const fiGrpKey={d:r=>r.d||"Other",o:r=>r.o||"Unknown",b:r=>r.b||"Not given",g:r=>r.g||"Not given"};
+function fiFiltered(except){
+  const [from,to]=fiRange(),q=fiState.q.toLowerCase();
+  return fiRows().filter(r=>{const d=fiDay(r);
+    if(from&&d<from)return false;if(to&&d>to)return false;
+    if(except!=="dep"&&fiState.dep&&r.d!==fiState.dep)return false;
+    if(except!=="blk"&&fiState.blk&&(r.b||"")!==fiState.blk)return false;
+    if(fiState.pri&&r.p!==fiState.pri)return false;
+    if(fiState.need&&!fiNeed(r))return false;
+    if(q&&!`${r.r} ${r.l} ${r.o} ${r.g} ${r.d} ${r.cd} ${r.b}`.toLowerCase().includes(q))return false;
+    return true});
+}
+function fiFillSel(id,vals,cur,all){const el=$("#"+id);const v=[...vals].sort((a,b)=>a.localeCompare(b));
+  if(cur&&!v.includes(cur))v.unshift(cur);
+  el.innerHTML=`<option value="">${all}</option>`+v.map(x=>`<option ${x===cur?"selected":""}>${esc(x)}</option>`).join("")}
+const fiLinks=()=>{const m=new Map();for(const it of items)if(it.fromInsp)m.set(it.fromInsp,it);return m};
+function renderInsp(){
+  if(state.tab!=="insp")return;
+  const all=fiRows(),m=fiDocs.meta;
+  $("#fiImpLab").hidden=!canWrite||!db;$("#fiExport").hidden=!all.length;
+  $("#fiInfo").textContent=m&&m.gen?`${m.total||all.length} inspections from ${dmy(m.from)} to ${dmy(m.to)}. Last loaded ${dmy(String(m.importedAt||"").slice(0,10))}${m.updatedBy?` by ${m.updatedBy}`:""}${m.file?` (${m.file})`:""}.`
+    :"Inspections recorded by officers in the Field Visits app. Admins load the CSV export here; everyone can view it.";
+  $("#fiFrom").hidden=$("#fiTo").hidden=fiState.per!=="custom";
+  fiFillSel("fiDep",new Set(all.map(r=>r.d).filter(Boolean)),fiState.dep,"All departments");
+  fiFillSel("fiBlk",new Set(all.map(r=>r.b).filter(Boolean)),fiState.blk,"All blocks");
+  if(!loaded){$("#fiList").innerHTML='<div class="empty">Loading field inspections…</div>';return}
+  if(!all.length){$("#fiKpis").innerHTML="";$("#fiSum").innerHTML="";$("#fiWeeks").innerHTML="";$("#fiPager").innerHTML="";$("#fiSumPager").innerHTML="";
+    $("#fiList").innerHTML=`<div class="empty">No field inspections yet.${canWrite?" Use <b>Import inspections (CSV)</b> above to load the export from the Field Visits app.":" An admin can load them from the Field Visits app export."}</div>`;return}
+  const rows=fiFiltered(),need=rows.filter(fiNeed),links=fiLinks();
+  const officers=new Set(rows.map(r=>r.o)).size,deps=new Set(rows.map(r=>r.d)).size;
+  const coord=rows.filter(r=>r.c).length,linked=need.filter(r=>links.has(r.k)).length;
+  const K=[["Inspections",rows.length,`${new Set(rows.map(fiDay)).size} days with visits`],["Officers",officers,`${deps} department${deps===1?"":"s"}`],
+    ["Needs follow-up",need.length,`${linked} made into action items`],["Coordination asked",coord,"With another department"],
+    ["High or urgent",rows.filter(r=>r.p==="high"||r.p==="urgent").length,"Priority set by the officer"],["No GPS",rows.filter(r=>r.la==null).length,"Location not captured"]];
+  $("#fiKpis").innerHTML=K.map(([l,n,s])=>`<div class="kpi"><div class="l">${l}</div><div class="n">${n}</div><div class="s">${s}</div></div>`).join("");
+  /* summary table */
+  const gk=fiGrpKey[fiState.grp],G=new Map();
+  for(const r of rows){const k=gk(r),e=G.get(k)||{n:0,need:0,c:0,last:"",who:new Set(),deps:new Set()};e.n++;if(fiNeed(r))e.need++;if(r.c)e.c++;if(r.t>e.last)e.last=r.t;e.who.add(r.o);e.deps.add(r.d);G.set(k,e)}
+  const sr=[...G.entries()].sort((a,b)=>b[1].n-a[1].n||a[0].localeCompare(b[0]));
+  const spg=paginate("fisum",sr,JSON.stringify(fiState)+state.asof);
+  const third=fiState.grp==="o"?"Departments":"Officers";
+  $("#fiSum").innerHTML=`<table><thead><tr><th>${{d:"Department",o:"Officer",b:"Block / taluk",g:"Designation"}[fiState.grp]}</th><th class="num">Inspections</th><th class="num">${third}</th><th class="num">Follow-up</th><th>Last visit</th></tr></thead><tbody>`+
+    spg.rows.map(([k,e])=>`<tr data-fk="${esc(k)}"><td>${esc(k)}</td><td class="num">${e.n}</td><td class="num">${fiState.grp==="o"?e.deps.size:e.who.size}</td><td class="num">${e.need||""}</td><td class="num">${dmy(e.last.slice(0,10))}</td></tr>`).join("")+`</tbody></table>`;
+  $("#fiSumPager").innerHTML=pagerHtml(spg);
+  /* by week (Monday start), latest 12 weeks in the filtered set */
+  const wk=d=>{const x=new Date(d+"T00:00:00Z");x.setUTCDate(x.getUTCDate()-((x.getUTCDay()+6)%7));return x.toISOString().slice(0,10)};
+  const W=new Map();for(const r of rows){const w=wk(fiDay(r));W.set(w,(W.get(w)||0)+1)}
+  const ws=[...W.entries()].sort((a,b)=>a[0]<b[0]?1:-1).slice(0,12),mx=Math.max(1,...ws.map(w=>w[1]));
+  $("#fiWeeks").innerHTML=ws.map(([w,n])=>`<div class="hbar" title="Week of ${dmy(w)}: ${n} inspections"><span class="ro">Wk of ${dmy(w).slice(0,5)}</span><span class="track"><span class="fill" style="display:block;width:${100*n/mx}%"></span></span><span class="v">${n}</span></div>`).join("")||'<p class="ro">No inspections in this period.</p>';
+  /* list */
+  const pg=paginate("insp",rows,JSON.stringify(fiState)+state.asof);
+  $("#fiPager").innerHTML=pagerHtml(pg);
+  if(!rows.length){$("#fiList").innerHTML=`<div class="empty">No inspections match these filters.${all[0]&&fiRange()[0]>fiDay(all[0])?` The latest inspection loaded is from ${dmy(fiDay(all[0]))}. Import a newer export, or choose <b>All dates</b>.`:""}</div>`;return}
+  const tags=r=>[r.p==="urgent"||r.p==="high"?`<span class="tag hot">${r.p==="urgent"?"Urgent":"High"} priority</span>`:"",
+    r.c?`<span class="tag co">Coordination: ${esc(r.cd||"asked")}</span>`:"",
+    r.f&&r.f!=="none"?`<span class="tag ${r.f==="urgent"?"hot":"warn"}">Follow-up: ${esc(r.f)}</span>`:""].join("");
+  $("#fiList").innerHTML=pg.rows.map((r,i)=>{const it=links.get(r.k);
+    const map=r.la!=null&&r.lo!=null?`<a class="sub" href="https://www.google.com/maps?q=${r.la},${r.lo}" target="_blank" rel="noopener">Map ↗</a>`:"";
+    return `<div class="fi-row ${fiNeed(r)?"need":""}">
+      <span class="sn num">${pg.start+i+1}</span>
+      <span class="num">${dmy(fiDay(r))}<span class="sub">${esc(r.t.slice(11,16))}</span></span>
+      <span><b>${esc(r.d)}</b><span class="sub">${esc(r.o)}${r.g&&r.g!=="Other"?`, ${esc(r.g)}`:""}</span></span>
+      <span>${esc(r.l)||'<span class="ro">–</span>'}${r.b?`<span class="sub">${esc(r.b)}</span>`:""}${map}</span>
+      <span><div class="fi-rm">${esc(r.r)||'<span class="ro">No remarks</span>'}</div>${tags(r)}</span>
+      <span class="fi-acts">${it?`<button type="button" class="btn" data-fiopen="${esc(it.id)}" title="${esc(it.action)}">${esc(it.id)} · ${esc(it.status)}</button>`:(canWrite&&db?`<button type="button" class="btn" data-fimk="${esc(r.k)}" title="Record this as an action item for the HOD meeting">Make action item</button>`:"")}</span>
+    </div>`}).join("");
+}
+function fiMakeAction(r){
+  openDrawer(null);fiDraft=r.k;
+  $("#dTitle").textContent="Action item from a field inspection";
+  const owner=r.c&&r.cd?r.cd.split(/\s*[;,]\s*/)[0]:(r.d==="Other"?"":r.d);
+  $("#fAction").value=clip(`${r.l?r.l+": ":""}${String(r.r||"").replace(/\s+/g," ")}`,LIM.action);
+  $("#fOwner").value=owner;if(r.c&&r.d&&r.d!=="Other"&&r.d!==owner)$("#fSupport").value=r.d;
+  $("#fOfficer").value=r.o?clip(`${r.o}${r.g&&r.g!=="Other"?", "+r.g:""}`,LIM.officer):"";
+  $("#fNote").value=clip(`From field inspection on ${dmy(fiDay(r))} by ${r.o||"officer"} at ${r.l||"site"}${r.b?" ("+r.b+")":""}.`,LIM.note);
+  $("#fAction").focus();
+}
+function fiText(){
+  const rows=fiFiltered(),[from,to]=fiRange(),by=new Map();
+  for(const r of rows){const k=r.d||"Other";if(!by.has(k))by.set(k,[]);by.get(k).push(r)}
+  const head=`Field inspections${fiState.need?" needing follow-up":""}${from||to?` (${dmy(from)||"start"} to ${dmy(to)||"today"})`:""}: ${rows.length}`;
+  return head+"\n"+[...by.entries()].sort((a,b)=>b[1].length-a[1].length).map(([d,rs])=>`\n${d} (${rs.length})\n`+rs.map((r,i)=>{
+    const x=[r.c?`coordination: ${r.cd||"asked"}`:"",r.f&&r.f!=="none"?`follow-up: ${r.f}`:"",r.p==="high"||r.p==="urgent"?`${r.p} priority`:""].filter(Boolean).join("; ");
+    return `${i+1}. ${dmy(fiDay(r))}, ${r.l||"–"}${r.b?" ("+r.b+")":""}, ${r.o}: ${String(r.r||"").replace(/\s+/g," ")}${x?` [${x}]`:""}`}).join("\n")).join("\n");
+}
+async function fiExportCsv(){
+  const dl=await claude.use("downloads");if(!dl)return;
+  const q=v=>{const s=String(v??"");return /[",\n\r]/.test(s)?`"${s.replace(/"/g,'""')}"`:s};
+  const links=fiLinks();
+  const lines=[["Date","Time","Department","Officer","Designation","Location","Block/Taluk","Priority","Remarks","GPS Latitude","GPS Longitude","Coordination Required","Concerned Departments","Follow-up","Needs follow-up","Action item"].join(",")]
+    .concat(fiFiltered().map(r=>[dmy(fiDay(r)),r.t.slice(11,16),r.d,r.o,r.g,r.l,r.b,r.p,r.r,r.la??"",r.lo??"",r.c?"Yes":"No",r.cd,r.f,fiNeed(r)?"Yes":"No",(links.get(r.k)||{}).id||""].map(q).join(",")));
+  await dl.save({filename:`Field inspections ${todayISO()}.csv`,data:new Blob(["\uFEFF"+lines.join("\r\n")],{type:"text/csv;charset=utf-8"})});
+}
+{
+  const set=(k,v)=>{fiState[k]=v;renderInsp()};
+  $("#fiPer").addEventListener("change",e=>{if(e.target.value==="custom"&&!fiState.from){const [a,b]=fiRange();fiState.from=a||"";fiState.to=b||state.asof;$("#fiFrom").value=fiState.from;$("#fiTo").value=fiState.to}set("per",e.target.value)});
+  $("#fiFrom").addEventListener("change",e=>set("from",e.target.value));$("#fiTo").addEventListener("change",e=>set("to",e.target.value));
+  $("#fiDep").addEventListener("change",e=>set("dep",e.target.value));$("#fiBlk").addEventListener("change",e=>set("blk",e.target.value));
+  $("#fiPri").addEventListener("change",e=>set("pri",e.target.value));$("#fiNeed").addEventListener("change",e=>set("need",e.target.checked));
+  let qt;$("#fiQ").addEventListener("input",e=>{clearTimeout(qt);qt=setTimeout(()=>set("q",e.target.value.trim()),200)});
+  $("#fiGrp").addEventListener("change",e=>set("grp",e.target.value));
+  $("#fiClear").addEventListener("click",()=>{Object.assign(fiState,{per:"all",from:"",to:"",dep:"",blk:"",pri:"",q:"",need:false});
+    $("#fiPer").value="all";$("#fiPri").value="";$("#fiQ").value="";$("#fiNeed").checked=false;renderInsp()});
+  $("#fiSum").addEventListener("click",e=>{const tr=e.target.closest("tr[data-fk]");if(!tr)return;const k=tr.dataset.fk;
+    if(fiState.grp==="d")fiState.dep=fiState.dep===k?"":k;else if(fiState.grp==="b")fiState.blk=fiState.blk===k||k==="Not given"?"":k;else{fiState.q=k;$("#fiQ").value=k}
+    renderInsp();$("#fiList").scrollIntoView({block:"start",behavior:"smooth"})});
+  $("#fiList").addEventListener("click",e=>{
+    const o=e.target.closest("[data-fiopen]");if(o){const it=items.find(x=>x.id===o.dataset.fiopen);if(it)openDrawer(it);return}
+    const b=e.target.closest("[data-fimk]");if(b){const r=fiRows().find(x=>x.k===b.dataset.fimk);if(r)fiMakeAction(r)}});
+  $("#fiFile").addEventListener("change",e=>{const f=e.target.files&&e.target.files[0];e.target.value="";fiImport(f)});
+  $("#fiCopy").addEventListener("click",()=>{if(!fiRows().length){toast("No inspections loaded yet.");return}const t=fiText();
+    navigator.clipboard.writeText(t).then(()=>toast(`Copied ${fiFiltered().length} inspections, grouped by department.`),()=>toast("Could not copy. Your browser blocked the clipboard."))});
+  $("#fiExport").addEventListener("click",fiExportCsv);
+}
+
 /* ---------- data ---------- */
 renderTally();
 function notice(t){const n=$("#notice");n.textContent=t||"";n.hidden=!t}
@@ -1518,6 +1794,7 @@ function notice(t){const n=$("#notice");n.textContent=t||"";n.hidden=!t}
   let retry=0;
   const listen=()=>db.collection("actions").onSnapshot(snap=>{
     const cfg=snap.docs.find(d=>d.id===CFG_ID);cfgExists=!!cfg;
+    {const fm=snap.docs.find(d=>d.id===FI_META);fiDocs={meta:fm?fm.data():null,chunks:snap.docs.filter(d=>String(d.id).startsWith("_fi_")&&d.id!==FI_META)}}
     extraDeps=cfg&&Array.isArray((cfg.data()||{}).list)?cfg.data().list.map(String):[];
     items=snap.docs.filter(d=>!String(d.id).startsWith("_")).map(d=>{const x=d.data();return x?{...x,id:String(x.id||d.id)}:null}).filter(Boolean).map(x=>({...x,action:String(x.action??""),owner:String(x.owner??""),history:Array.isArray(x.history)?x.history:[]}));
     loaded=true;retry=0;
